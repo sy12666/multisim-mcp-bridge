@@ -76,3 +76,7 @@ Review the test and save and close unrelated Multisim work first. Use only the i
 ```
 
 Replace both paths with your own private writable directories (and review script execution policy; this project does not bypass it). The default vendor sample is used locally and not distributed. Do not run against unsaved work or untrusted files.
+
+## 0.1.4 independent offline review
+
+A separate reviewer reproduced four categories of bug on commit 48afeabf: precision false positives with near-identical DC points and near-zero AC frequencies; the Python timeout exception revealing its encoded request; inconsistent home-relative SPICE temp directory; and a changed source being copied after its original validation. Ten targeted regression cases now cover these issues and associated malformed worker/temporary path behavior. All 46 offline tests passed. The public example table records only the synthetic divider's 101 measured simulator points; it excludes source logs and private paths.

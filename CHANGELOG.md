@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4 development release candidate — 2026-12-27
+- Tighten DC axis validation, require distinguishable double-precision steps and a matching positive AC frequency.
+- Suppress raw encoded argv on worker timeout and arbitrary invalid worker stdout.
+- Resolve home-relative SPICE temporary paths uniformly and reject incompatible paths before creating directories.
+- Revalidate the actual isolated SPICE copy if original contents change between preflight and copy.
+- Ten independent synthetic regression tests (46 total); sanitized 101-point observed example and quickstart.
+
 ## 0.1.3 development release candidate — 2026-12-27
 - Explicit frequency-domain complex probe values, magnitude, phase and dB relative to one; no conflation with gain.
 - Optional resolved input scope and extension-alias checks, with actual rejection and permitted synthetic input verification.

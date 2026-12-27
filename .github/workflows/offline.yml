@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Offline tests (never launches Multisim)
-        run: python -B -X utf8 -m unittest -v test_protocol test_safety
+        run: python -B -X utf8 -m unittest -v test_protocol test_safety test_independent_regressions
       - name: Parse PowerShell scripts without running them
         if: runner.os == 'Windows'
         shell: pwsh

@@ -1,6 +1,6 @@
 # Multisim MCP Bridge
 
-[中文说明](README.zh-CN.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md)
+[中文说明](README.zh-CN.md) · [5-minute quickstart](docs/quickstart.md) · [Verification](docs/verification.md) · [Contributing](CONTRIBUTING.md) · [Source releases](https://github.com/sy12666/multisim-mcp-bridge/releases)
 
 A lightweight, local Model Context Protocol bridge for NI Multisim 14.3 on Windows. Connect an MCP-capable coding assistant to your licensed Multisim installation for reproducible, evidence-based electronics education and ordinary circuit-design review.
 
@@ -16,7 +16,7 @@ Requirements: Windows, Python 3.12+ (3.11 may work but is not yet verified), NI 
 
    ```powershell
    python -B -X utf8 multisim_mcp_server.py --doctor
-   python -B -X utf8 -m unittest -v test_protocol test_safety
+   python -B -X utf8 -m unittest -v test_protocol test_safety test_independent_regressions
    ```
 
 4. To configure Codex, run `python -B -X utf8 multisim_mcp_server.py --print-config` for a machine-specific TOML snippet (it never modifies settings). Or use this example (`config.toml`):
@@ -37,6 +37,12 @@ Requirements: Windows, Python 3.12+ (3.11 may work but is not yet verified), NI 
 
 5. First request that the client list the tools, then connect to Multisim. If you accept the local action, ask it to run the repository's `fixtures/voltage-divider.cir` with the commands `["op", "print $out"]`. The analytical result is 2.5 V. You can also run `["dc V1 0 5 1", "print $out"]` using the same fixture: the sweep outputs 0, 0.5, 1, 1.5, 2 and 2.5 V. The result includes a complete numeric `dcSweep` table; a 101-point sweep was also validated beyond the log excerpt.
 
+## Reproducible example
+
+A real Multisim simulation of the included two-resistor divider produced 101 points. The [recorded numeric table](docs/evidence/divider-dc-sweep.json) contains only synthetic-circuit values, not private project logs.
+
+![Observed DC divider sweep and ideal line](docs/evidence/divider-dc-sweep.svg)
+
 ## Tools
 
 | Tool | Behavior |
@@ -54,7 +60,7 @@ This is a local design aid, not a sandbox or a guarantee of circuit validity. On
 
 On December 27, 2026, Windows / Python 3.12.10 and official MCP Python SDK 1.26.0:
 
-- 36 offline unit/regression tests passed, including doctor, parseable config, bounded sweep validation, and MCP tool errors.
+- 46 offline unit/regression tests passed, including doctor, parseable config, bounded sweep validation, and MCP tool errors.
 - Official SDK negotiated protocol 2025-11-25, listed all four tools and completed ping.
 - A licensed, installed Multisim 14.3 connected successfully.
 - A local NI sample copied into an isolated run produced a PNG and netlist.
@@ -65,6 +71,10 @@ On December 27, 2026, Windows / Python 3.12.10 and official MCP Python SDK 1.26.
 - An actual SDK tool call outside the configured input root was rejected before any run folder was created; a permitted synthetic copy ran successfully.
 
 See [verification notes](docs/verification.md) for reproduction instructions and limitations. The first cross-platform GitHub Actions run exposed a Windows test path alias mismatch; the normalized-path fix passed the subsequent [Windows + Ubuntu run](https://github.com/sy12666/multisim-mcp-bridge/actions/runs/52045364766). No claims of broad adoption or external contributions are made.
+
+## Reliability maintenance
+
+Independent synthetic review found small but important edge cases: nearly identical sweep-axis samples could look complete; timeout text could include encoded arguments; a home-relative temp path was inconsistent; and a netlist could change during copy. The new independent regressions verify those are rejected or handled consistently.
 
 ## Limits and next steps
 

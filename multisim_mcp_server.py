@@ -189,7 +189,7 @@ def extract_json(stdout: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         matches = re.findall(r"(\{.*\})", text, flags=re.DOTALL)
         if not matches:
-            raise RuntimeError(f"PowerShell worker produced non-JSON stdout: {text}")
+            raise RuntimeError("PowerShell worker returned invalid JSON; raw output was not included")
         return json.loads(matches[-1])
 
 
@@ -201,26 +201,33 @@ def run_worker(action: str, args: dict[str, Any] | None = None) -> dict[str, Any
     ).encode("utf-8")
     encoded = base64.b64encode(payload).decode("ascii")
 
-    completed = subprocess.run(
-        [
-            str(POWERSHELL32),
-            "-NoProfile",
-            "-File",
-            str(WORKER),
-            "-ActionJsonBase64",
-            encoded,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=120,
-    )
+    try:
+        completed = subprocess.run(
+            [
+                str(POWERSHELL32),
+                "-NoProfile",
+                "-File",
+                str(WORKER),
+                "-ActionJsonBase64",
+                encoded,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        # TimeoutExpired.__str__ includes the entire command line, including
+        # the reversible Base64 request. Never expose that to an MCP client.
+        raise RuntimeError(f"Multisim worker timed out during {action} after 120 seconds; inspect the local application.") from None
+    except UnicodeDecodeError:
+        raise RuntimeError("PowerShell worker returned invalid UTF-8") from None
 
     result = extract_json(completed.stdout)
     if completed.returncode != 0 or not result.get("ok", False):
-        stderr = completed.stderr.strip()
-        detail = result.get("error") or stderr or "PowerShell worker failed"
-        raise RuntimeError(detail)
+        detail = str(result.get("error") or "PowerShell worker failed")
+        # Do not include arbitrary stderr, command arguments or encoded payloads.
+        raise RuntimeError(detail[:500])
     return result
 
 
@@ -317,8 +324,18 @@ def validated_dc_command(command: str) -> bool:
             raise ValueError("DC sweep values must be finite and bounded")
         if step == 0 or (stop - start) / step < 0:
             raise ValueError("DC sweep step must be nonzero and point toward the stop value")
-        if (stop - start) / step > 1000:
+        ratio = (stop - start) / step
+        if ratio > 1000:
             raise ValueError("DC sweep must have at most 1001 points")
+        # The simulator and its API represent axes as doubles. Reject a nonzero
+        # number that becomes zero, or adjacent requested points that map to the
+        # same double; otherwise we could label a collapsed sweep as complete.
+        if any(value != 0 and float(value) == 0 for value in (start, stop, step)):
+            raise ValueError("DC arguments must be representable as nonzero double values")
+        axis = [float(start + step * i) for i in range(int(ratio) + 1)]
+        direction = 1 if step > 0 else -1
+        if any(direction * (b - a) <= 0 for a, b in zip(axis, axis[1:])):
+            raise ValueError("Adjacent DC sweep points must be distinguishable as doubles")
     except (InvalidOperation, ArithmeticError) as exc:
         raise ValueError("Invalid DC sweep") from exc
     return True
@@ -374,9 +391,14 @@ def parse_dc_sweep(log_text: str, commands: list[str]) -> dict[str, Any] | None:
     # Distinguish numerical table presence from expected physical results.
     # Require the first numeric column to agree with the requested sweep axis.
     if complete:
-        complete = all(math.isclose(rows[i][0], float(begin + delta*i),
-                                    rel_tol=1e-6, abs_tol=1e-8)
-                       for i in range(expected))
+        # Keep the acceptance window below a quarter of the requested step.
+        # Relative tolerance alone could accept repeated near-by axis values.
+        for i in range(expected):
+            target = float(begin + delta * i)
+            tolerance = min(max(1e-8, abs(target) * 1e-6), abs(float(delta)) / 4)
+            if not math.isclose(rows[i][0], target, rel_tol=0, abs_tol=tolerance):
+                complete = False
+                break
     return {"columns": columns, "expectedPoints": expected, "parsedPoints": len(rows),
             "complete": complete, "rows": [rows[i] for i in sorted(rows)]}
 
@@ -439,12 +461,21 @@ def validate_spice_netlist(path: Path) -> None:
         raise ValueError("Netlist must contain elements followed by .end")
 
 
+def spice_temp_root() -> Path:
+    return Path(os.environ.get("MULTISIM_MCP_SPICE_TEMP_ROOT", tempfile.gettempdir())).expanduser().resolve()
+
+
+def spice_temp_compatible(root: Path) -> bool:
+    return str(root).isascii() and not any(c.isspace() for c in str(root))
+
+
 def spice_temp_dir() -> Path:
-    root = Path(os.environ.get("MULTISIM_MCP_SPICE_TEMP_ROOT", tempfile.gettempdir())).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    # Legacy Multisim command-file paths are unquoted ASCII paths.
-    if not str(root).isascii() or any(c.isspace() for c in str(root)):
+    root = spice_temp_root()
+    # Check before creating any directory. Doctor/config/runtime share the
+    # same home expansion and path resolution.
+    if not spice_temp_compatible(root):
         raise ValueError("Set MULTISIM_MCP_SPICE_TEMP_ROOT to a private ASCII path without spaces")
+    root.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="multisim-spice-", dir=root))
 
 
@@ -456,7 +487,7 @@ def describe_ac_result(result: dict[str, Any], requested_hz: float, probe: str) 
     if any(not finite_number(value) for value in raw):
         raise RuntimeError("AC sample contains invalid numeric values")
     frequency, real, imaginary = map(float, raw)
-    if not math.isclose(frequency, requested_hz, rel_tol=1e-9, abs_tol=1e-12):
+    if frequency <= 0 or requested_hz <= 0 or not math.isclose(frequency, requested_hz, rel_tol=1e-9, abs_tol=0):
         raise RuntimeError("AC output frequency does not match the requested frequency")
     magnitude = math.hypot(real, imaginary)
     if not math.isfinite(magnitude):
@@ -506,7 +537,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
         run = new_run_dir(args.get("output_dir"))
         # Retain a complete, isolated copy; the worker uses its own transient
         # ASCII-path copy for compatibility with legacy Multisim.
-        args["netlist_path"] = str(isolate_input(path, run))
+        copied = isolate_input(path, run)
+        # The source might change between the preflight and copy. Validate
+        # the exact isolated artifact that will be sent to the worker, too.
+        validate_spice_netlist(copied)
+        args["netlist_path"] = str(copied)
         args["output_dir"] = str(run)
         args["temp_dir"] = str(spice_temp_dir())
         args["commands"] = commands
@@ -548,7 +583,7 @@ def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
                         "name": "multisim-mcp-server",
-                        "version": "0.1.3-dev",
+                        "version": "0.1.4-dev",
                     },
                 },
             )
@@ -596,8 +631,8 @@ def check_com_registration() -> bool | None:
 def doctor_report() -> dict[str, Any]:
     windows = os.name == "nt"
     com_registered = check_com_registration()
-    spice_root = Path(os.environ.get("MULTISIM_MCP_SPICE_TEMP_ROOT", tempfile.gettempdir())).expanduser().resolve()
-    compatible_temp = str(spice_root).isascii() and not any(c.isspace() for c in str(spice_root))
+    spice_root = spice_temp_root()
+    compatible_temp = spice_temp_compatible(spice_root)
     evidence = {
         "windows": windows,
         "pythonVersion": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
@@ -621,7 +656,7 @@ def doctor_report() -> dict[str, Any]:
 def config_example() -> str:
     # JSON-escaped strings are valid TOML basic strings for these paths.
     quote = lambda value: json.dumps(str(value), ensure_ascii=False)
-    spice_root = Path(os.environ.get("MULTISIM_MCP_SPICE_TEMP_ROOT", tempfile.gettempdir())).expanduser().resolve()
+    spice_root = spice_temp_root()
     return "\n".join((
         "# Review and optionally copy this into your own Codex config.toml.",
         "# This command does not modify any configuration.",
