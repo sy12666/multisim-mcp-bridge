@@ -20,6 +20,16 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Offline tests (never launches Multisim)
         run: python -B -X utf8 -m unittest -v test_protocol test_safety
+      - name: Parse PowerShell scripts without running them
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($p in @('multisim_worker.ps1','verify_isolation.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $p).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) { throw ($errors | Out-String) }
+          }
       - name: Install optional official MCP client
         run: python -m pip install -r requirements-test.txt
       - name: SDK protocol handshake (never launches Multisim)

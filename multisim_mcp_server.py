@@ -65,7 +65,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "multisim_run_ac_single_frequency",
-        "description": "Run a single-frequency AC analysis and return output data for one probe.",
+        "description": "Run a single-frequency AC analysis on an isolated copy; return raw complex probe value, frequency, magnitude, and phase (not gain). ",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -224,6 +224,15 @@ def run_worker(action: str, args: dict[str, Any] | None = None) -> dict[str, Any
     return result
 
 
+def finite_number(value: Any) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except (ValueError, OverflowError, TypeError):
+        return False
+
+
 def validate_arguments(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
     schemas = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
     if name not in schemas:
@@ -241,7 +250,7 @@ def validate_arguments(name: str, arguments: dict[str, Any] | None) -> dict[str,
         typ = props[key]["type"]
         valid = (
             (typ == "string" and isinstance(value, str) and 0 < len(value) <= 4096)
-            or (typ == "number" and type(value) in (int, float) and math.isfinite(value))
+            or (typ == "number" and finite_number(value))
             or (typ == "integer" and type(value) is int)
             or (typ == "array" and isinstance(value, list) and all(isinstance(v, str) for v in value))
         )
@@ -270,6 +279,15 @@ def input_file(value: str, extension: str) -> Path:
     if not path.is_absolute() or path.suffix.lower() != extension:
         raise ValueError(f"An absolute {extension} file path is required")
     path = path.resolve()
+    # A filename alias or symlink must not turn an approved extension into an
+    # unrelated file. The optional owner-configured input root further scopes reads.
+    if path.suffix.lower() != extension:
+        raise ValueError("Resolved input must retain the requested circuit extension")
+    configured = os.environ.get("MULTISIM_MCP_INPUT_ROOT")
+    if configured:
+        input_root = Path(configured).expanduser().resolve()
+        if not input_root.is_dir() or not path.is_relative_to(input_root):
+            raise ValueError("Input file must be within MULTISIM_MCP_INPUT_ROOT")
     if not path.is_file():
         raise ValueError(f"Input file does not exist: {path.name}")
     if path.stat().st_size > 50 * 1024 * 1024:
@@ -430,6 +448,32 @@ def spice_temp_dir() -> Path:
     return Path(tempfile.mkdtemp(prefix="multisim-spice-", dir=root))
 
 
+def describe_ac_result(result: dict[str, Any], requested_hz: float, probe: str) -> dict[str, Any]:
+    """NI GetOutputData rows 0,1,2 are frequency, real, imaginary."""
+    raw = result.get("data")
+    if not result.get("ready") or not isinstance(raw, list) or len(raw) != 3:
+        raise RuntimeError("AC output did not contain one complete complex sample")
+    if any(not finite_number(value) for value in raw):
+        raise RuntimeError("AC sample contains invalid numeric values")
+    frequency, real, imaginary = map(float, raw)
+    if not math.isclose(frequency, requested_hz, rel_tol=1e-9, abs_tol=1e-12):
+        raise RuntimeError("AC output frequency does not match the requested frequency")
+    magnitude = math.hypot(real, imaginary)
+    if not math.isfinite(magnitude):
+        raise RuntimeError("AC magnitude exceeds a finite numeric value")
+    return {
+        "probe": probe,
+        "frequencyHz": frequency,
+        "real": real,
+        "imaginary": imaginary,
+        "magnitude": magnitude,
+        "phaseDegrees": math.degrees(math.atan2(imaginary, real)) if magnitude else None,
+        "decibelsRelativeToOne": 20 * math.log10(magnitude) if magnitude else None,
+        "isGain": False,
+        "note": "Magnitude uses the probe's units; dB is relative to a unit-magnitude reference, not circuit gain.",
+    }
+
+
 def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
     args = validate_arguments(name, arguments)
 
@@ -450,6 +494,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
             result = run_worker("export_circuit", args)
         else:
             result = run_worker("run_ac_single_frequency", args)
+            result["acResult"] = describe_ac_result(result, args["frequency_hz"], args["output_name"])
         result["runDirectory"] = str(run)
     else:
         path = input_file(args["netlist_path"], ".cir")
@@ -481,10 +526,14 @@ def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
 def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
     method = message.get("method")
     request_id = message.get("id")
-    params = message.get("params") or {}
+    params = message.get("params")
+    if params is None:
+        params = {}
 
     if request_id is None:
         return None
+    if not isinstance(params, dict):
+        return error_response(request_id, -32602, "Request parameters must be an object")
 
     try:
         if method == "initialize":
@@ -499,7 +548,7 @@ def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
                         "name": "multisim-mcp-server",
-                        "version": "0.1.2-dev",
+                        "version": "0.1.3-dev",
                     },
                 },
             )
@@ -558,6 +607,9 @@ def doctor_report() -> dict[str, Any]:
         "comRegistered32Bit": com_registered,
         "defaultSamplePresent": windows and Path(DEFAULT_SAMPLE).is_file(),
         "spiceTempPathCompatible": compatible_temp,
+        "inputRootRestricted": bool(os.environ.get("MULTISIM_MCP_INPUT_ROOT")),
+        "inputRootExists": (Path(os.environ["MULTISIM_MCP_INPUT_ROOT"]).expanduser().is_dir()
+                            if os.environ.get("MULTISIM_MCP_INPUT_ROOT") else None),
     }
     evidence["prerequisitesDetected"] = all((windows, evidence["pythonSupported"], evidence["workerPresent"],
                                                evidence["powershell32Present"], com_registered is True))
@@ -582,6 +634,8 @@ def config_example() -> str:
         "[mcp_servers.multisim_bridge.env]",
         "MULTISIM_MCP_OUTPUT_ROOT = " + quote(approved_root().as_posix()),
         "MULTISIM_MCP_SPICE_TEMP_ROOT = " + quote(spice_root.as_posix()),
+        ("MULTISIM_MCP_INPUT_ROOT = " + quote(Path(os.environ["MULTISIM_MCP_INPUT_ROOT"]).expanduser().resolve().as_posix())
+         if os.environ.get("MULTISIM_MCP_INPUT_ROOT") else '# Optional: MULTISIM_MCP_INPUT_ROOT = "D:/approved-circuits"'),
         "",
     ))
 

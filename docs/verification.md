@@ -60,3 +60,19 @@ Additional ten offline tests cover valid and invalid bounded DC sweeps, structur
 The complete final SDK regression also passed connect, export, one-frequency AC, operating-point divider and both DC sweeps. The 101-point interval 0 to 5 V in 0.05 V increments returned all expected pairs (input x, output x/2), including points not present in the original truncated log excerpts. Duplicate echo rows were deduplicated; incomplete or conflicting tables and impossible sweep axes are rejected. Input sample and fixture hashes remained unchanged.
 
 The final 0.1.2 development build also passed the disposable concurrent-instance preservation check while the second client ran both DC sweeps, preserving the first unsaved resistor value 1123 ohms and its disk hash.
+
+## 0.1.3 development maintenance
+
+NI's GetOutputData documentation describes the frequency/real/imaginary tuple: https://www.ni.com/docs/en-US/bundle/multisim/page/topics/getoutputdata.html. The live 1 kHz sample produced real 0.1008545597, imaginary -0.1713625100, magnitude 0.1988385074, phase -59.52127089 degrees, and -14.02999011 dB relative to one unit of the probe value. This is not a gain measurement; no input/output normalization was inferred. Partial, nonfinite, or frequency-mismatched results are rejected.
+
+36 offline regression cases passed. A real SDK input-scope test rejected the local fixture outside the configured approved root before creating any run folder, then successfully ran the selected synthetic file in the approved root; both source hashes remained equal. The complete live regression including the 101-point sweep passed again.
+
+### Reproduce the concurrent-session test safely
+
+Review the test and save and close unrelated Multisim work first. Use only the installed vendor sample or another disposable sample with R1. The script refuses to start without an explicit disposable-test flag, copies the sample, changes R1 only in its own ephemeral automation instance, performs the separate SDK live checks, then checks the first object's R1, circuit identity and SHA-256. Its cleanup disconnects only the instance it created. Run 32-bit Windows PowerShell with the Python SDK venv described earlier:
+
+```powershell
+& "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -File .\verify_isolation.ps1 -PythonExe "D:/your-qa/.venv/Scripts/python.exe" -OutputRoot "D:/your-qa/results" -SpiceTempRoot "D:/your-qa/spice-temp" -ConfirmDisposable
+```
+
+Replace both paths with your own private writable directories (and review script execution policy; this project does not bypass it). The default vendor sample is used locally and not distributed. Do not run against unsaved work or untrusted files.

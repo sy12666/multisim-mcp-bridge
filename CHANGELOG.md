@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 development release candidate — 2026-12-27
+- Explicit frequency-domain complex probe values, magnitude, phase and dB relative to one; no conflation with gain.
+- Optional resolved input scope and extension-alias checks, with actual rejection and permitted synthetic input verification.
+- Added repeatable opt-in two-instance isolation test script.
+- More defensive argument handling, finite numeric validation and explicit unsuccessful COM connection failure.
+- Seven additional offline regression cases (36 total).
+
 ## 0.1.2 development release candidate — 2026-12-27
 - Fixed Windows CI test path alias mismatches and disabled CI matrix fail-fast.
 - Read-only `--doctor` and parseable `--print-config` for straightforward installation.

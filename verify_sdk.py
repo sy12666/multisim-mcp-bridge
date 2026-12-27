@@ -66,7 +66,12 @@ async def run(live: bool, output_root: Path | None, spice_temp_root: Path | None
             assert ac["ready"] and len(ac["data"]) == 3
             expected = (1000, 0.100854559671553, -0.171362510002557)
             assert all(math.isclose(float(a), b, rel_tol=1e-6, abs_tol=1e-8) for a, b in zip(ac["data"], expected))
-            print("PASS AC 1 kHz: " + json.dumps(ac["data"]))
+            polar = ac["acResult"]
+            assert polar["frequencyHz"] == 1000 and not polar["isGain"]
+            assert math.isclose(polar["magnitude"], math.hypot(expected[1], expected[2]), rel_tol=1e-6)
+            assert math.isclose(polar["phaseDegrees"], math.degrees(math.atan2(expected[2], expected[1])), rel_tol=1e-6)
+            assert math.isclose(polar["decibelsRelativeToOne"], 20 * math.log10(math.hypot(expected[1], expected[2])), rel_tol=1e-6)
+            print("PASS AC 1 kHz: " + json.dumps({"raw": ac["data"], "derived": polar}))
             spice = await call("multisim_run_spice_netlist", {"netlist_path": str(fixture),
                                                               "commands": ["op", "print $out"], "wait_ms": 1500})
             assert spice["logExists"] and spice["outputLogExists"] and not spice["errorLines"]

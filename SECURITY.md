@@ -13,3 +13,5 @@ NI OpenFile/NewFile can close an existing design within the same automation sess
 The optional DC sweep command is limited to a single named voltage/current source, finite bounded numeric arguments, a step toward the requested end, and no more than 1001 points. Tool failures are returned explicitly rather than masquerading as successful results. The doctor/config helpers do not launch Multisim or modify configuration.
 
 A DC sweep must be followed by exactly one named-variable print; the table is read only from a log within the isolated run folder, is bounded to 2 MiB, and must contain every requested row without conflict. Permission-denied errors are no longer suppressed.
+
+For more restrictive input access, configure MULTISIM_MCP_INPUT_ROOT to a directory containing only approved files. Resolved aliases must stay within that directory and keep the requested circuit extension. This is not a security sandbox against untrusted local processes or third-party circuit models. SDK testing confirmed that an outside-scope input was rejected without creating a run folder.

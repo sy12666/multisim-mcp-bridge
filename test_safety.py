@@ -21,7 +21,7 @@ class Safety(unittest.TestCase):
         self.circuit.write_bytes(b"dummy circuit for an offline mock")
         self.netlist = self.root / "divider.cir"
         self.netlist.write_text("* synthetic\nV1 IN 0 DC 5\nR1 IN OUT 1000\nR2 OUT 0 1000\n.END\n", encoding="ascii")
-        self.env = patch.dict(os.environ, {"MULTISIM_MCP_OUTPUT_ROOT": str(self.approved), "MULTISIM_MCP_SPICE_TEMP_ROOT": str(self.root / "spice-temp")})
+        self.env = patch.dict(os.environ, {"MULTISIM_MCP_OUTPUT_ROOT": str(self.approved), "MULTISIM_MCP_SPICE_TEMP_ROOT": str(self.root / "spice-temp"), "MULTISIM_MCP_INPUT_ROOT": ""})
         self.env.start()
         self.addCleanup(self.env.stop)
         self.worker = patch.object(server, "run_worker", return_value={"ok": True}).start()
@@ -44,6 +44,7 @@ class Safety(unittest.TestCase):
         self.assertEqual(Path(first["sample_path"]).read_bytes(), self.circuit.read_bytes())
 
     def test_ac_isolated(self):
+        self.worker.return_value = {"ok": True, "ready": True, "data": [1000, 3, 4]}
         server.call_tool("multisim_run_ac_single_frequency", {"sample_path": str(self.circuit), "frequency_hz": 1000})
         args = self.worker.call_args.args[1]
         self.assertNotEqual(Path(args["sample_path"]), self.circuit)
@@ -58,8 +59,72 @@ class Safety(unittest.TestCase):
     def test_invalid_input_extension(self):
         self.reject("multisim_export_circuit", {"sample_path": str(self.netlist)})
 
+    def test_ac_derived_values_preserve_raw_probe_semantics(self):
+        value = server.describe_ac_result({"ready": True, "data": [1000, 3, 4]}, 1000, "V(out)")
+        self.assertEqual(value["magnitude"], 5)
+        self.assertAlmostEqual(value["phaseDegrees"], 53.13010235415598)
+        self.assertAlmostEqual(value["decibelsRelativeToOne"], 13.979400086720377)
+        self.assertFalse(value["isGain"])
+
+    def test_zero_ac_magnitude_has_no_phase_or_decibel(self):
+        value = server.describe_ac_result({"ready": True, "data": [1000, 0, 0]}, 1000, "I(R1)")
+        self.assertEqual(value["magnitude"], 0)
+        self.assertIsNone(value["phaseDegrees"])
+        self.assertIsNone(value["decibelsRelativeToOne"])
+
+    def test_ac_partial_mismatched_nonfinite_samples_rejected(self):
+        for data in ([], [1000, 0], [999, 3, 4], [1000, float("nan"), 4], [1000, True, 4], [1000, 10**500, 4],
+                     [1000, 1e308, 1e308, 2]):
+            with self.subTest(data=data):
+                with self.assertRaises(RuntimeError):
+                    server.describe_ac_result({"ready": True, "data": data}, 1000, "V(out)")
+
+    def test_optional_input_root_limits_file_access(self):
+        incoming = self.root / "approved-input"
+        incoming.mkdir()
+        permitted = incoming / "safe.ms14"
+        permitted.write_bytes(self.circuit.read_bytes())
+        with patch.dict(os.environ, {"MULTISIM_MCP_INPUT_ROOT": str(incoming)}):
+            self.reject("multisim_export_circuit", {"sample_path": str(self.circuit)})
+            result = server.call_tool("multisim_export_circuit", {"sample_path": str(permitted)})
+            self.assertTrue(result["structuredContent"]["ok"])
+            self.assertEqual(Path(self.worker.call_args.args[1]["sample_path"]).read_bytes(), permitted.read_bytes())
+
+    def test_resolved_alias_cannot_change_input_extension(self):
+        alias = self.root / "alias.ms14"
+        target = self.root / "unrelated.txt"
+        target.write_text("not a circuit")
+        # Simulate resolution when Windows symlink privileges are unavailable.
+        try:
+            alias.symlink_to(target)
+        except OSError:
+            with patch.object(server.Path, "resolve", return_value=target):
+                with self.assertRaises(ValueError):
+                    server.input_file(str(alias), ".ms14")
+        else:
+            with self.assertRaises(ValueError):
+                server.input_file(str(alias), ".ms14")
+
+    def test_input_root_rejects_resolved_alias_outside(self):
+        incoming = self.root / "approved-input"
+        incoming.mkdir()
+        alias = incoming / "alias.ms14"
+        original_resolve = Path.resolve
+        with patch.dict(os.environ, {"MULTISIM_MCP_INPUT_ROOT": str(incoming)}):
+            try:
+                alias.symlink_to(self.circuit)
+            except OSError:
+                def resolve(path, *args, **kwargs):
+                    return self.circuit if path == alias else original_resolve(path, *args, **kwargs)
+                with patch.object(server.Path, "resolve", resolve):
+                    with self.assertRaises(ValueError):
+                        server.input_file(str(alias), ".ms14")
+            else:
+                with self.assertRaises(ValueError):
+                    server.input_file(str(alias), ".ms14")
+
     def test_bad_frequency(self):
-        for value in (0, -100, float("nan"), True, 1e15, "1000"):
+        for value in (0, -100, float("nan"), True, 1e15, 10**500, "1000"):
             self.reject("multisim_run_ac_single_frequency", {"sample_path": str(self.circuit), "frequency_hz": value})
 
     def test_safe_spice(self):

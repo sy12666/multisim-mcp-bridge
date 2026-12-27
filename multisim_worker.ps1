@@ -23,6 +23,7 @@ function Convert-ToArray {
 function New-MultisimApp {
   $app = New-Object -ComObject MultisimInterface.MultisimApp
   $app.Connect() | Out-Null
+  if (-not [bool]$app.IsConnected) { throw "Multisim automation did not connect; verify installation and licensing." }
   return $app
 }
 

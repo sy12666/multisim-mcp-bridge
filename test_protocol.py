@@ -146,6 +146,15 @@ class Protocol(unittest.TestCase):
             self.assertEqual(Path(config["env"]["MULTISIM_MCP_OUTPUT_ROOT"]).resolve(), output.resolve())
             self.assertFalse(output.exists())
 
+    def test_config_includes_explicit_input_root_when_configured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, MULTISIM_MCP_INPUT_ROOT=tmp)
+            r = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SERVER), "--print-config"],
+                               capture_output=True, timeout=10, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            config = tomllib.loads(r.stdout.decode("utf-8"))["mcp_servers"]["multisim_bridge"]
+            self.assertEqual(Path(config["env"]["MULTISIM_MCP_INPUT_ROOT"]).resolve(), Path(tmp).resolve())
+
     def test_blank_eof(self):
         r = run(b"\n\r\n")
         self.assertEqual(r.returncode, 0)
