@@ -79,4 +79,17 @@ Replace both paths with your own private writable directories (and review script
 
 ## 0.1.4 independent offline review
 
-A separate reviewer reproduced four categories of bug on commit 48afeabf: precision false positives with near-identical DC points and near-zero AC frequencies; the Python timeout exception revealing its encoded request; inconsistent home-relative SPICE temp directory; and a changed source being copied after its original validation. Ten targeted regression cases now cover these issues and associated malformed worker/temporary path behavior. All 46 offline tests passed. The public example table records only the synthetic divider's 101 measured simulator points; it excludes source logs and private paths.
+A separate reviewer reproduced four categories of bug on commit 48afeabf: precision false positives with near-identical DC points and near-zero AC frequencies; the Python timeout exception revealing its encoded request; inconsistent home-relative SPICE temp directory; and a changed source being copied after its original validation. Ten targeted regression cases now cover these issues and associated malformed worker/temporary path behavior. All 46 offline tests passed in the tagged release. The public example table records only the synthetic divider's 101 measured simulator points; it excludes source logs and private paths.
+
+## Decimal DC sweep boundary checks
+
+A separate real Multisim 14.3 check through the official MCP SDK on December 27, 2026 tested four additional synthetic divider sweeps. All requested values matched the ideal divider (maximum absolute output deviation 0 in the extracted data):
+
+| Request | Observed rows | First and last input |
+|---|---:|---|
+| `dc V1 0.1 0.3 0.1` | 3 | 0.1, 0.3 |
+| `dc V1 0.3 0.1 -0.1` | 3 | 0.3, 0.1 |
+| `dc V1 0 0.3 0.01` | 31 | 0, 0.3 |
+| `dc V1 0 0.3 0.08` | 4 | 0, 0.24 |
+
+The final case deliberately does not request a point at 0.3: the next 0.08 increment would be 0.32. The source fixture SHA-256 was unchanged. The offline contract rejects missing or extra rows; the additional regression brings the main-branch suite to 47 tests, and the optional SDK live verifier now covers these cases. These are simulation results, not physical measurements.

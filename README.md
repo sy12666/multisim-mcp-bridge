@@ -60,7 +60,7 @@ This is a local design aid, not a sandbox or a guarantee of circuit validity. On
 
 On December 27, 2026, Windows / Python 3.12.10 and official MCP Python SDK 1.26.0:
 
-- 46 offline unit/regression tests passed, including doctor, parseable config, bounded sweep validation, and MCP tool errors.
+- 47 offline unit/regression tests passed, including doctor, parseable config, bounded sweep validation, and MCP tool errors.
 - Official SDK negotiated protocol 2025-11-25, listed all four tools and completed ping.
 - A licensed, installed Multisim 14.3 connected successfully.
 - A local NI sample copied into an isolated run produced a PNG and netlist.

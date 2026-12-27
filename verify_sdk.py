@@ -92,6 +92,23 @@ async def run(live: bool, output_root: Path | None, spice_temp_root: Path | None
             assert all(math.isclose(row[0], i*.05, abs_tol=1e-6) and math.isclose(row[1], i*.025, abs_tol=1e-6)
                        for i, row in enumerate(full["rows"]))
             print("PASS 101-point DC sweep: complete structured data, including points beyond log excerpt")
+            # Requested decimal endpoints, descending sweeps, and non-divisible
+            # stops must follow the same explicit axis contract as the parser.
+            boundary_cases = [
+                ("dc V1 0.1 0.3 0.1", 3, 0.1, 0.3),
+                ("dc V1 0.3 0.1 -0.1", 3, 0.3, 0.1),
+                ("dc V1 0 0.3 0.01", 31, 0.0, 0.3),
+                ("dc V1 0 0.3 0.08", 4, 0.0, 0.24),
+            ]
+            for command, count, first, last in boundary_cases:
+                result = await call("multisim_run_spice_netlist", {
+                    "netlist_path": str(fixture), "commands": [command, "print $out"], "wait_ms": 1500})
+                table = result["dcSweep"]
+                assert table["complete"] and table["expectedPoints"] == table["parsedPoints"] == count
+                assert math.isclose(table["rows"][0][0], first, abs_tol=1e-9)
+                assert math.isclose(table["rows"][-1][0], last, abs_tol=1e-9)
+                assert all(math.isclose(y, x / 2, abs_tol=1e-9) for x, y in table["rows"])
+                print(f"PASS DC boundary: {command}; {count} points, {first:g} to {last:g}")
             assert sha256(DEFAULT_SAMPLE) == original_hash and sha256(fixture) == fixture_hash
             print("PASS original sample and fixture SHA-256 unchanged")
 

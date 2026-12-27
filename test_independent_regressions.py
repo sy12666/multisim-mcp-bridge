@@ -22,6 +22,25 @@ class IndependentRegressions(unittest.TestCase):
         self.assertFalse(server.parse_dc_sweep('0 999999 1\n1 999999 1\n2 999999 1', commands)['complete'])
         self.assertTrue(server.parse_dc_sweep('0 999999 1\n1 999999.5 1\n2 1000000 1', commands)['complete'])
 
+    def test_dc_decimal_boundary_contract(self):
+        cases = [
+            ("dc V1 0.1 0.3 0.1", [0.1, 0.2, 0.3]),
+            ("dc V1 0.3 0.1 -0.1", [0.3, 0.2, 0.1]),
+            ("dc V1 0 0.3 0.01", [i / 100 for i in range(31)]),
+            ("dc V1 0 0.3 0.08", [0.0, 0.08, 0.16, 0.24]),
+        ]
+        for command, axis in cases:
+            with self.subTest(command=command):
+                commands = [command, "print $out"]
+                self.assertEqual(server.safe_spice_commands(commands), commands)
+                lines = [f"{i} {x:.10g} {x/2:.10g}" for i, x in enumerate(axis)]
+                result = server.parse_dc_sweep("\n".join(lines), commands)
+                self.assertTrue(result["complete"])
+                self.assertEqual(result["parsedPoints"], len(axis))
+                self.assertEqual(result["rows"][-1][0], axis[-1])
+                self.assertFalse(server.parse_dc_sweep("\n".join(lines[:-1]), commands)["complete"])
+                self.assertFalse(server.parse_dc_sweep("\n".join(lines + [f"{len(axis)} 0.3 0.15"]), commands)["complete"])
+
     def test_dc_step_cannot_underflow_to_zero(self):
         with self.assertRaises(ValueError):
             server.safe_spice_commands(['dc V1 0 0 1e-999', 'print $out'])
