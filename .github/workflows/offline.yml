@@ -1,12 +1,14 @@
 name: Offline regression
 on:
   push:
+    branches: ['**']
   pull_request:
 permissions:
   contents: read
 jobs:
   offline:
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
         python-version: ["3.12"]

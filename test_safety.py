@@ -12,7 +12,9 @@ class Safety(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="bridge-test-")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # Windows runner temp paths may use 8.3 aliases or junctions.
+        # The production code compares resolved paths; assert that same identity.
+        self.root = Path(self.temp.name).resolve()
         self.approved = self.root / "runs"
         self.approved.mkdir()
         self.circuit = self.root / "source.ms14"
