@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv*/
+runs/
+spice-temp/
+tmp-test*/
+*.log
+*.ms14
+*.net
+*.cmd
+.env*

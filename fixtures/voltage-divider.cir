@@ -1,0 +1,5 @@
+* Minimal SPICE fixture for Multisim DoCommandLine smoke tests
+V1 IN 0 DC 5
+R1 IN OUT 1000
+R2 OUT 0 1000
+.END

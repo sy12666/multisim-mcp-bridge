@@ -1,0 +1,11 @@
+# Security and privacy
+
+This is a local stdio tool. It deliberately does not listen on the network, does not ship account credentials, and does not transmit files automatically. The host application may send tool results to its model; review its permissions and data policy.
+
+Computation is not a sandbox. Use only trusted, explicitly permitted input files and a locally owned output root. Copy-before-open and unique output folders protect the original file and prior run artifacts in the tested workflow. Existing Multisim sessions and installed circuit models may have other effects; the tool is not designed for untrusted inputs. The limited SPICE subset rejects unsupported commands, external-file directives and control sections; it is not a complete SPICE parser or security boundary. Do not use the worker directly with untrusted payloads.
+
+The bridge retains input copies and output data in local run folders and transient SPICE directories. Inspect and remove any unneeded test files yourself; never publish private inputs or generated logs. The tool does not automatically delete user files or change execution policy.
+
+If you find a potential vulnerability or data exposure, do not post sensitive reproductions publicly. Use GitHub private vulnerability reporting if enabled; otherwise ask for a safe contact channel without disclosing the details.
+
+NI OpenFile/NewFile can close an existing design within the same automation session. This worker creates a fresh MultisimApp object for each operation; NI documents that Connect creates one instance per object. An additional disposable two-client test preserved an unsaved resistor change and disk hash through all four independent B operations. See docs/verification.md. Save existing real work before invoking any automation tool, especially in versions or modes not tested here.
