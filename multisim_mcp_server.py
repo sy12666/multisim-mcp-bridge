@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import math
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -99,7 +101,7 @@ TOOLS: list[dict[str, Any]] = [
                 "commands": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Restricted commands: op and print of named node voltages/currents. No file or shell commands.",
+                    "description": "Restricted commands: op and print, or one bounded dc source sweep followed by one print. DC sweep returns a complete structured table. No file or shell commands.",
                     "default": ["op"],
                 },
                 "output_dir": {
@@ -123,15 +125,18 @@ TOOLS: list[dict[str, Any]] = [
 # Content-Length framing available for the historical integration test.
 _transport: str | None = None
 SUPPORTED_PROTOCOLS = ("2025-11-25", "2025-06-18", "2024-11-05")
+MAX_MESSAGE_BYTES = 8_388_608
 
 
 def read_message() -> dict[str, Any] | None:
     global _transport
-    first = sys.stdin.buffer.readline()
+    first = sys.stdin.buffer.readline(MAX_MESSAGE_BYTES + 1)
     while first in (b"\r\n", b"\n"):
-        first = sys.stdin.buffer.readline()
+        first = sys.stdin.buffer.readline(MAX_MESSAGE_BYTES + 1)
     if not first:
         return None
+    if len(first) > MAX_MESSAGE_BYTES:
+        raise ValueError("MCP message exceeds 8 MiB")
 
     mode = "legacy" if first.lower().startswith(b"content-length:") else "newline"
     if _transport is not None and _transport != mode:
@@ -149,7 +154,7 @@ def read_message() -> dict[str, Any] | None:
         if not line:
             raise EOFError("Incomplete Content-Length header")
     length = int(headers["content-length"])
-    if not 0 < length <= 8_388_608:
+    if not 0 < length <= MAX_MESSAGE_BYTES:
         raise ValueError("Invalid Content-Length")
     body = sys.stdin.buffer.read(length)
     if len(body) != length:
@@ -280,6 +285,25 @@ def isolate_input(path: Path, run: Path) -> Path:
 
 _PRINT_TOKEN = r"(?:\$[A-Za-z0-9_][A-Za-z0-9_.:#-]{0,63}|[viVI]\([A-Za-z0-9_][A-Za-z0-9_.:#-]{0,63}\))"
 _PRINT_COMMAND = re.compile(r"print(?: +" + _PRINT_TOKEN + r"){1,16}", re.IGNORECASE)
+_NUM = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?"
+_DC_COMMAND = re.compile(r"dc +([viVI][A-Za-z0-9_]{0,63}) +(" + _NUM + r") +(" + _NUM + r") +(" + _NUM + r")", re.IGNORECASE)
+
+
+def validated_dc_command(command: str) -> bool:
+    match = _DC_COMMAND.fullmatch(command)
+    if match is None:
+        return False
+    try:
+        start, stop, step = map(Decimal, match.groups()[1:])
+        if any(not x.is_finite() or abs(x) > Decimal("1000000") for x in (start, stop, step)):
+            raise ValueError("DC sweep values must be finite and bounded")
+        if step == 0 or (stop - start) / step < 0:
+            raise ValueError("DC sweep step must be nonzero and point toward the stop value")
+        if (stop - start) / step > 1000:
+            raise ValueError("DC sweep must have at most 1001 points")
+    except (InvalidOperation, ArithmeticError) as exc:
+        raise ValueError("Invalid DC sweep") from exc
+    return True
 
 
 def safe_spice_commands(commands: list[str]) -> list[str]:
@@ -290,10 +314,67 @@ def safe_spice_commands(commands: list[str]) -> list[str]:
         if "\r" in item or "\n" in item or len(item) > 512:
             raise ValueError("Each SPICE command must be one short line")
         command = item.strip()
-        if command.lower() != "op" and not _PRINT_COMMAND.fullmatch(command):
-            raise ValueError("Only op and print of named voltages/currents are supported")
+        if command.lower() != "op" and not _PRINT_COMMAND.fullmatch(command) and not validated_dc_command(command):
+            raise ValueError("Only op, bounded dc sweeps, and print of named voltages/currents are supported")
         result.append(command)
+    sweeps = [i for i, item in enumerate(result) if _DC_COMMAND.fullmatch(item)]
+    if sweeps:
+        if sweeps != [0] or len(result) != 2 or not _PRINT_COMMAND.fullmatch(result[1]):
+            raise ValueError("A DC sweep must be followed by exactly one print command")
     return result
+
+
+def parse_dc_sweep(log_text: str, commands: list[str]) -> dict[str, Any] | None:
+    """Extract complete numeric table from local SPICE log, including duplicate echo rows."""
+    if len(commands) != 2:
+        return None
+    match = _DC_COMMAND.fullmatch(commands[0])
+    if match is None or not _PRINT_COMMAND.fullmatch(commands[1]):
+        return None
+    source, start, stop, step = match.groups()
+    begin, end, delta = map(Decimal, (start, stop, step))
+    expected = int((end - begin) / delta) + 1
+    columns = [source] + commands[1].split()[1:]
+    rows: dict[int, list[float]] = {}
+    conflict = False
+    for line in log_text.splitlines():
+        fields = line.split()
+        if len(fields) != len(columns) + 1 or not fields[0].isdigit():
+            continue
+        try:
+            index = int(fields[0])
+            values = [float(item) for item in fields[1:]]
+        except ValueError:
+            continue
+        if index < 0 or index >= expected or not all(math.isfinite(v) for v in values):
+            conflict = True
+            continue
+        if index in rows and rows[index] != values:
+            conflict = True
+        rows[index] = values
+    complete = not conflict and sorted(rows) == list(range(expected))
+    # Distinguish numerical table presence from expected physical results.
+    # Require the first numeric column to agree with the requested sweep axis.
+    if complete:
+        complete = all(math.isclose(rows[i][0], float(begin + delta*i),
+                                    rel_tol=1e-6, abs_tol=1e-8)
+                       for i in range(expected))
+    return {"columns": columns, "expectedPoints": expected, "parsedPoints": len(rows),
+            "complete": complete, "rows": [rows[i] for i in sorted(rows)]}
+
+
+def read_dc_sweep_log(run: Path, commands: list[str]) -> dict[str, Any] | None:
+    if not commands or not _DC_COMMAND.fullmatch(commands[0]):
+        return None
+    log = run / "spice.log"
+    if not log.is_file() or log.resolve().parent != run.resolve():
+        raise RuntimeError("DC sweep log missing or outside isolated run")
+    if log.stat().st_size > 2 * 1024 * 1024:
+        raise RuntimeError("DC sweep log exceeds 2 MiB")
+    parsed = parse_dc_sweep(log.read_bytes().decode("ascii", errors="replace"), commands)
+    if parsed is None or not parsed["complete"]:
+        raise RuntimeError("DC sweep log did not contain a complete, consistent requested table")
+    return parsed
 
 
 # This is a restricted educational netlist subset, not a sandbox for arbitrary SPICE.
@@ -387,6 +468,9 @@ def call_tool(name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
         args["wait_ms"] = wait_ms
         result = run_worker("run_spice_netlist", args)
         result["runDirectory"] = str(run)
+        sweep = read_dc_sweep_log(run, commands)
+        if sweep is not None:
+            result["dcSweep"] = sweep
 
     return {
         "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}],
@@ -415,7 +499,7 @@ def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {
                         "name": "multisim-mcp-server",
-                        "version": "0.1.1-dev",
+                        "version": "0.1.2-dev",
                     },
                 },
             )
@@ -424,19 +508,96 @@ def handle_request(message: dict[str, Any]) -> dict[str, Any] | None:
         if method == "tools/list":
             return response(request_id, {"tools": TOOLS})
         if method == "tools/call":
-            return response(
-                request_id,
-                call_tool(
-                    str(params.get("name", "")),
-                    params.get("arguments") or {},
-                ),
-            )
+            name = params.get("name")
+            if not isinstance(name, str) or name not in {tool["name"] for tool in TOOLS}:
+                return error_response(request_id, -32602, "Unknown or missing tool name")
+            try:
+                result = call_tool(name, params.get("arguments"))
+            except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                # MCP clients can display tool execution failures without treating
+                # the entire JSON-RPC connection as failed.
+                message_text = str(exc)
+                result = {
+                    "isError": True,
+                    "content": [{"type": "text", "text": message_text}],
+                    "structuredContent": {"ok": False, "error": message_text},
+                }
+            return response(request_id, result)
         return error_response(request_id, -32601, f"Method not found: {method}")
     except Exception as exc:
         return error_response(request_id, -32000, str(exc))
 
 
+def check_com_registration() -> bool | None:
+    """Inspect only the known 32-bit COM registration; never start Multisim."""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"MultisimInterface.MultisimApp\CLSID",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as key:
+            value, _ = winreg.QueryValueEx(key, "")
+            return bool(value)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+
+
+def doctor_report() -> dict[str, Any]:
+    windows = os.name == "nt"
+    com_registered = check_com_registration()
+    spice_root = Path(os.environ.get("MULTISIM_MCP_SPICE_TEMP_ROOT", tempfile.gettempdir())).expanduser().resolve()
+    compatible_temp = str(spice_root).isascii() and not any(c.isspace() for c in str(spice_root))
+    evidence = {
+        "windows": windows,
+        "pythonVersion": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "pythonSupported": sys.version_info >= (3, 12),
+        "workerPresent": WORKER.is_file(),
+        "powershell32Present": windows and POWERSHELL32.is_file(),
+        "comRegistered32Bit": com_registered,
+        "defaultSamplePresent": windows and Path(DEFAULT_SAMPLE).is_file(),
+        "spiceTempPathCompatible": compatible_temp,
+    }
+    evidence["prerequisitesDetected"] = all((windows, evidence["pythonSupported"], evidence["workerPresent"],
+                                               evidence["powershell32Present"], com_registered is True))
+    evidence["liveConnectionOrLicenseVerified"] = False
+    evidence["note"] = "Read-only prerequisite check; no Multisim connection or license check was performed."
+    return evidence
+
+
+def config_example() -> str:
+    # JSON-escaped strings are valid TOML basic strings for these paths.
+    quote = lambda value: json.dumps(str(value), ensure_ascii=False)
+    spice_root = Path(os.environ.get("MULTISIM_MCP_SPICE_TEMP_ROOT", tempfile.gettempdir())).expanduser().resolve()
+    return "\n".join((
+        "# Review and optionally copy this into your own Codex config.toml.",
+        "# This command does not modify any configuration.",
+        "# Use a private, ASCII SPICE temp path without spaces.",
+        "[mcp_servers.multisim_bridge]",
+        "command = " + quote(Path(sys.executable).resolve().as_posix()),
+        "args = [" + quote((ROOT / "multisim_mcp_server.py").as_posix()) + "]",
+        "startup_timeout_sec = 20",
+        "tool_timeout_sec = 150",
+        "[mcp_servers.multisim_bridge.env]",
+        "MULTISIM_MCP_OUTPUT_ROOT = " + quote(approved_root().as_posix()),
+        "MULTISIM_MCP_SPICE_TEMP_ROOT = " + quote(spice_root.as_posix()),
+        "",
+    ))
+
+
 def main() -> int:
+    if len(sys.argv) > 1:
+        parser = argparse.ArgumentParser(description="Local Multisim MCP bridge")
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--doctor", action="store_true", help="Read-only prerequisite diagnostics")
+        mode.add_argument("--print-config", action="store_true", help="Print optional local Codex TOML configuration")
+        args = parser.parse_args()
+        if args.doctor:
+            print(json.dumps(doctor_report(), ensure_ascii=False, indent=2))
+        else:
+            print(config_example(), end="")
+        return 0
     while True:
         try:
             message = read_message()

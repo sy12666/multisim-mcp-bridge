@@ -1,5 +1,8 @@
 """Offline protocol checks. Never invokes the PowerShell worker or Multisim."""
 import json
+import os
+import tempfile
+import tomllib
 from pathlib import Path
 import subprocess
 import sys
@@ -96,6 +99,52 @@ class Protocol(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(b"Cannot mix", r.stderr)
         self.assertEqual(len(r.stdout.splitlines()), 1)
+
+    def test_invalid_tool_argument_is_mcp_tool_error_and_session_survives(self):
+        requests = messages("2025-11-25")[:2] + [
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "multisim_connect", "arguments": {"unexpected": "value"}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+        ]
+        r = run(line_payload(requests))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        replies = [json.loads(line) for line in r.stdout.splitlines()]
+        self.assertTrue(replies[1]["result"]["isError"])
+        self.assertFalse(replies[1]["result"]["structuredContent"]["ok"])
+        self.assertEqual(replies[2]["result"], {})
+
+    def test_unknown_tool_is_invalid_params(self):
+        requests = messages("2025-11-25")[:1] + [
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+             "params": {"name": "missing", "arguments": {}}},
+        ]
+        r = run(line_payload(requests))
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(r.stdout.splitlines()[-1])["error"]["code"], -32602)
+
+    def test_doctor_is_read_only_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "not-created"
+            env = dict(os.environ, MULTISIM_MCP_OUTPUT_ROOT=str(output))
+            r = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SERVER), "--doctor"],
+                               capture_output=True, timeout=10, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            report = json.loads(r.stdout)
+            self.assertTrue(report["workerPresent"])
+            self.assertFalse(report["liveConnectionOrLicenseVerified"])
+            self.assertFalse(output.exists())
+
+    def test_config_is_parseable_toml_and_does_not_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "results with spaces"
+            env = dict(os.environ, MULTISIM_MCP_OUTPUT_ROOT=str(output))
+            r = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SERVER), "--print-config"],
+                               capture_output=True, timeout=10, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            config = tomllib.loads(r.stdout.decode("utf-8"))["mcp_servers"]["multisim_bridge"]
+            self.assertEqual(Path(config["args"][0]).resolve(), SERVER.resolve())
+            self.assertEqual(Path(config["env"]["MULTISIM_MCP_OUTPUT_ROOT"]).resolve(), output.resolve())
+            self.assertFalse(output.exists())
 
     def test_blank_eof(self):
         r = run(b"\n\r\n")

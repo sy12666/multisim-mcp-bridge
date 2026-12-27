@@ -70,6 +70,50 @@ class Safety(unittest.TestCase):
         self.assertTrue(Path(args["output_dir"]).is_relative_to(self.approved))
         self.assertEqual(args["commands"], ["op", "print $out"])
 
+    def test_valid_bounded_dc_sweep(self):
+        for command in ("dc V1 0 5 1", "DC Idrive 1e-3 0 -1e-4", "dc V1 0 1 0.001"):
+            with self.subTest(command=command):
+                self.assertEqual(server.safe_spice_commands([command, "print $out"]), [command, "print $out"])
+
+    def test_reject_invalid_or_oversized_dc_sweep(self):
+        for command in ("dc V1 0 5 0", "dc V1 0 5 -1", "dc V1 5 0 1",
+                        "dc V1 0 100 0.00001", "dc V1 0 1e99 1", "dc R1 0 5 1",
+                        "dc V1 0 5 1; quit", "dc V1 0 5 NaN", "dc V1 0 5 1 extra"):
+            with self.subTest(command=command):
+                self.reject("multisim_run_spice_netlist", {"netlist_path": str(self.netlist), "commands": [command]})
+
+    def test_dc_sweep_requires_single_print(self):
+        for commands in (["dc V1 0 1 1"], ["dc V1 0 1 1", "op"],
+                         ["op", "dc V1 0 1 1", "print $out"],
+                         ["dc V1 0 1 1", "print $out", "print $in"]):
+            self.reject("multisim_run_spice_netlist", {"netlist_path": str(self.netlist), "commands": commands})
+
+    def test_parse_complete_dc_table_with_duplicate_rows(self):
+        commands = ["dc V1 0 2 1", "print $out $in"]
+        log = "header\n0 0 0 0\n0 0 0 0\n1 1 .5 1\n2 2 1 2\n2 2 1 2"
+        parsed = server.parse_dc_sweep(log, commands)
+        self.assertTrue(parsed["complete"])
+        self.assertEqual(parsed["columns"], ["V1", "$out", "$in"])
+        self.assertEqual(parsed["rows"], [[0, 0, 0], [1, .5, 1], [2, 1, 2]])
+
+    def test_incomplete_or_conflicting_dc_table_not_success(self):
+        commands = ["dc V1 0 2 1", "print $out"]
+        for log in ("0 0 0\n2 2 1", "0 0 0\n1 1 .5\n1 1 .9\n2 2 1",
+                    "0 0 0\n1 2 .5\n2 2 1"):
+            with self.subTest(log=log):
+                self.assertFalse(server.parse_dc_sweep(log, commands)["complete"])
+
+    def test_call_returns_structured_dc_table(self):
+        def mock_worker(action, args):
+            folder = Path(args["output_dir"])
+            (folder / "spice.log").write_text("0 0 0\n1 1 0.5\n2 2 1", encoding="ascii")
+            return {"ok": True}
+        self.worker.side_effect = mock_worker
+        result = server.call_tool("multisim_run_spice_netlist", {"netlist_path": str(self.netlist),
+                                  "commands": ["dc V1 0 2 1", "print $out"]})["structuredContent"]
+        self.assertTrue(result["dcSweep"]["complete"])
+        self.assertEqual(result["dcSweep"]["rows"][-1], [2, 1])
+
     def test_invalid_spice_commands(self):
         for command in ("shell dir", "source something", "write otherfile", "op; quit", "op\nquit", "print $out > log.txt"):
             self.reject("multisim_run_spice_netlist", {"netlist_path": str(self.netlist), "commands": [command]})

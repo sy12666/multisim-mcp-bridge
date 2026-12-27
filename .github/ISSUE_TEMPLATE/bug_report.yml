@@ -1,0 +1,33 @@
+name: Reproducible bug report
+description: Report a problem using a small, publishable input.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: Please do not upload private circuit designs, personal paths, license keys or production logs. Use a synthetic input.
+  - type: input
+    id: version
+    attributes:
+      label: Bridge version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, Python version, Multisim version if applicable, and MCP client. Include sanitized doctor output if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Small publishable reproduction
+      description: Exact tool, arguments, and synthetic circuit needed to trigger the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true

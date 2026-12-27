@@ -9,3 +9,7 @@ The bridge retains input copies and output data in local run folders and transie
 If you find a potential vulnerability or data exposure, do not post sensitive reproductions publicly. Use GitHub private vulnerability reporting if enabled; otherwise ask for a safe contact channel without disclosing the details.
 
 NI OpenFile/NewFile can close an existing design within the same automation session. This worker creates a fresh MultisimApp object for each operation; NI documents that Connect creates one instance per object. An additional disposable two-client test preserved an unsaved resistor change and disk hash through all four independent B operations. See docs/verification.md. Save existing real work before invoking any automation tool, especially in versions or modes not tested here.
+
+The optional DC sweep command is limited to a single named voltage/current source, finite bounded numeric arguments, a step toward the requested end, and no more than 1001 points. Tool failures are returned explicitly rather than masquerading as successful results. The doctor/config helpers do not launch Multisim or modify configuration.
+
+A DC sweep must be followed by exactly one named-variable print; the table is read only from a log within the isolated run folder, is bounded to 2 MiB, and must contain every requested row without conflict. Permission-denied errors are no longer suppressed.

@@ -38,7 +38,7 @@ The verifier uses a local, installed NI sample (not redistributed) and the origi
 | SPICE | two equal 1 kΩ resistors with 5 V input; output 2.5 V |
 | Preservation | Local sample and original divider SHA-256 unchanged |
 
-The source sample and these vendor-derived output files are intentionally not included in the repository. The raw local QA artifacts remain on the maintainer's computer. This is an actual single-machine test, not a hardware measurement, not an independent user test, and not evidence for arbitrary circuit correctness. CI configuration is present but public GitHub execution remains to be verified.
+The source sample and these vendor-derived output files are intentionally not included in the repository. The raw local QA artifacts remain on the maintainer's computer. This is an actual single-machine test, not a hardware measurement, not an independent user test, and not evidence for arbitrary circuit correctness. At this initial verification check CI had not run; see the subsequent cross-platform maintenance result below.
 
 ## Concurrent-session preservation check
 
@@ -50,3 +50,13 @@ https://www.ni.com/docs/en-US/bundle/multisim/page/topics/connect.html
 Additional actual verification on December 27: a separate 32-bit PowerShell COM client held a **disposable copy** of the locally installed NI sample open as instance A. Using the documented indexed RLCValue property, the test changed R1 from 1,000 to 1,123 ohms without saving; its input SHA-256 was unchanged. While A was held open, a different official SDK client (B) performed the complete four-tool live workflow, opening its own isolated copy and running the 2.5 V SPICE fixture. All B checks passed. The test then queried A's original COM circuit object: R1 still equaled 1,123 ohms, circuit filename was unchanged, and the disk hash still matched. The test closed only its own disposable instance. This confirms separate automation-object isolation on this tested Multisim 14.3 installation; it does not establish universal GUI/session behavior across versions.
 
 To repeat safely, make a disposable copy of a supported local sample, use two separate automation clients, hold the first MultisimApp/MultisimCircuit reference and an unsaved test resistor change, run the documented SDK verifier in the second client, then verify first reference, value, and file hash. Never use an actual unsaved work design as a test fixture. Users should save unrelated work before running the bridge.
+
+## 0.1.2 development maintenance
+
+The first public Windows CI run failed three tests because Windows runner temporary directories had lexical aliases; the implementation resolves output roots before checking containment, but the tests compared unresolved paths. Canonicalizing the test root fixed the assertions. The subsequent Windows and Ubuntu CI run passed: https://github.com/sy12666/multisim-mcp-bridge/actions/runs/52045364766.
+
+Additional ten offline tests cover valid and invalid bounded DC sweeps, structured MCP tool errors without connection loss, unknown tools, read-only doctor, and parseable machine-specific TOML config. The actual installed Multisim 14.3 returned all six DC sweep data pairs for the synthetic equal-resistor divider: (0,0), (1,0.5), (2,1), (3,1.5), (4,2), (5,2.5) V. The input copies and output directory isolation continue to apply.
+
+The complete final SDK regression also passed connect, export, one-frequency AC, operating-point divider and both DC sweeps. The 101-point interval 0 to 5 V in 0.05 V increments returned all expected pairs (input x, output x/2), including points not present in the original truncated log excerpts. Duplicate echo rows were deduplicated; incomplete or conflicting tables and impossible sweep axes are rejected. Input sample and fixture hashes remained unchanged.
+
+The final 0.1.2 development build also passed the disposable concurrent-instance preservation check while the second client ran both DC sweeps, preserving the first unsaved resistor value 1123 ohms and its disk hash.

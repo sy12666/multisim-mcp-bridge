@@ -316,7 +316,7 @@ function Invoke-RunSpiceNetlist {
   $errorLines = @()
   $warningLines = @()
   if (-not [string]::IsNullOrEmpty($logText)) {
-    $errorLines = @($logText -split "`r?`n" | Where-Object { $_ -match "Error:" -and $_ -notmatch "Permission denied" } | Select-Object -First 20)
+    $errorLines = @($logText -split "`r?`n" | Where-Object { $_ -match "Error:" } | Select-Object -First 20)
     $warningLines = @($logText -split "`r?`n" | Where-Object { $_ -match "Warning:" } | Select-Object -First 20)
   }
 

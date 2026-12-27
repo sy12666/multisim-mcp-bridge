@@ -71,8 +71,23 @@ async def run(live: bool, output_root: Path | None, spice_temp_root: Path | None
                                                               "commands": ["op", "print $out"], "wait_ms": 1500})
             assert spice["logExists"] and spice["outputLogExists"] and not spice["errorLines"]
             assert "2.500000e+00" in spice["logExcerpt"] + spice["logTail"]
-            assert sha256(DEFAULT_SAMPLE) == original_hash and sha256(fixture) == fixture_hash
             print("PASS SPICE voltage divider: 2.5 V")
+            sweep = await call("multisim_run_spice_netlist", {"netlist_path": str(fixture),
+                                                              "commands": ["dc V1 0 5 1", "print $out"], "wait_ms": 1500})
+            assert sweep["logExists"] and sweep["outputLogExists"] and not sweep["errorLines"]
+            table = sweep["dcSweep"]
+            assert table["complete"] and table["expectedPoints"] == table["parsedPoints"] == 6
+            expected_rows = [[float(i), i / 2] for i in range(6)]
+            assert table["rows"] == expected_rows
+            print("PASS SPICE bounded DC sweep: " + json.dumps(table["rows"]))
+            dense = await call("multisim_run_spice_netlist", {"netlist_path": str(fixture),
+                                                              "commands": ["dc V1 0 5 0.05", "print $out"], "wait_ms": 1500})
+            full = dense["dcSweep"]
+            assert full["complete"] and full["expectedPoints"] == full["parsedPoints"] == 101
+            assert all(math.isclose(row[0], i*.05, abs_tol=1e-6) and math.isclose(row[1], i*.025, abs_tol=1e-6)
+                       for i, row in enumerate(full["rows"]))
+            print("PASS 101-point DC sweep: complete structured data, including points beyond log excerpt")
+            assert sha256(DEFAULT_SAMPLE) == original_hash and sha256(fixture) == fixture_hash
             print("PASS original sample and fixture SHA-256 unchanged")
 
 

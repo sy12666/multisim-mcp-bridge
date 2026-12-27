@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 development release candidate — 2026-12-27
+- Fixed Windows CI test path alias mismatches and disabled CI matrix fail-fast.
+- Read-only `--doctor` and parseable `--print-config` for straightforward installation.
+- Bounded DC source sweeps with complete numeric table; verified six-point and 101-point divider sweeps with real Multisim.
+- Protocol tool failures return explicit MCP tool-error results and keep the session alive.
+- Ten additional offline regressions (29 total).
+
 ## 0.1.1 development release candidate — 2026-12-27
 - Standard UTF-8 newline-delimited MCP, legacy frame support, initialization version negotiation and ping.
 - Validate arguments, isolate input copies and use unique output directories.
